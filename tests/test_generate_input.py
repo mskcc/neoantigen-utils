@@ -424,3 +424,76 @@ class TestMafCommentHandling:
         df = read_maf(maf)
         assert df["Note"].tolist() == ["clone #3"]
         assert df["Variant_Classification"].tolist() == ["Missense_Mutation"]
+
+
+# ---------------------------------------------------------------------------
+# Neoantigen mutation_id must match the mutation list and the tree's clones.
+# compute_fitness attaches neoantigens to clones by mutation_id, so a mismatch
+# silently drops those neoantigens from neoantigen_load and immune fitness.
+# ---------------------------------------------------------------------------
+
+import pandas as pd
+
+from neoantigen_utils.generate_input import (
+    _collect_clone_mutations,
+    makeID,
+    neoantigen_mutation_id,
+    parse_maf_mutations,
+)
+
+
+def make_maf():
+    cols = ["Hugo_Symbol", "Chromosome", "Start_Position", "Reference_Allele",
+            "Tumor_Seq_Allele2", "Variant_Type", "Variant_Classification", "Feature"]
+    rows = [
+        ["GENE1", "1", 1000, "C", "T", "SNP", "Missense_Mutation", "ENST01"],
+        ["GENE2", "2", 2000, "AG", "-", "DEL", "Frame_Shift_Del", "ENST02"],
+        ["GENE3", "3", 3000, "A", "-", "DEL", "Frame_Shift_Del", "ENST03"],
+        ["GENE4", "4", 4000, "-", "T", "INS", "Frame_Shift_Ins", "ENST04"],
+        ["GENE5", "5", 5000, "CAG", "-", "DEL", "In_Frame_Del", "ENST05"],
+    ]
+    return pd.DataFrame(rows, columns=cols)
+
+
+class TestNeoantigenMutationId:
+    def setup_method(self):
+        self.maf = make_maf()
+        self.chrom_pos_dict, self.mutation_list, self.mutation_dict = (
+            parse_maf_mutations(self.maf)
+        )
+
+    def neo_ids(self):
+        return {
+            row["Variant_Type"]: neoantigen_mutation_id(
+                makeID(row), self.mutation_dict, self.chrom_pos_dict
+            )
+            for _, row in self.maf.iterrows()
+        }
+
+    @pytest.mark.parametrize("vtype", ["SNP", "DEL", "INS"])
+    def test_every_neoantigen_mutation_id_is_in_mutation_list(self, vtype):
+        listed = {m["id"] for m in self.mutation_list}
+        for _, row in self.maf[self.maf["Variant_Type"] == vtype].iterrows():
+            mid = neoantigen_mutation_id(makeID(row), self.mutation_dict, self.chrom_pos_dict)
+            assert mid in listed, f"{vtype} neoantigen mutation_id {mid} not in mutations"
+
+    def test_every_neoantigen_mutation_id_matches_its_clone_mutation(self):
+        # PhyloWGS SSM names are the chrom_pos_dict keys (deletions at Start-1).
+        names = list(self.chrom_pos_dict)
+        mut_data = {"ssms": {f"s{i}": {"name": n} for i, n in enumerate(names)}}
+        treefile = {"mut_assignments": {"1": {"ssms": list(mut_data["ssms"])}}}
+        clone = set(_collect_clone_mutations(1, treefile, self.chrom_pos_dict, mut_data))
+        assert len(clone) == len(self.maf)
+        for _, row in self.maf.iterrows():
+            mid = neoantigen_mutation_id(makeID(row), self.mutation_dict, self.chrom_pos_dict)
+            assert mid in clone, f"{row['Variant_Type']} neoantigen {mid} in no clone"
+
+    def test_deletion_id_uses_maf_start_position(self):
+        row = self.maf.iloc[1]
+        mid = neoantigen_mutation_id(makeID(row), self.mutation_dict, self.chrom_pos_dict)
+        assert mid == "2_2000_AG_D"
+
+    def test_nmd_lookup_key_is_unchanged(self):
+        # determine_NMD reads chrom/pos from the mutation_dict value; keep it.
+        row = self.maf.iloc[1]
+        assert self.mutation_dict[makeID(row)] == "2_1999_AG_D"

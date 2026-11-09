@@ -247,24 +247,21 @@ def build_topology(
     return newsubtree
 
 
-def main(args):
+def parse_maf_mutations(mafdf):
+    """Build the mutation lookups from a MAF.
 
-    with open(args.summary_file, "r") as f:
-        # Load the JSON data into a dictionary
-        summ_data = json.load(f)
-
-    with open(args.mutation_file, "r") as f:
-        # Load the JSON data into a dictionary
-        mut_data = json.load(f)
-
+    :param mafdf: MAF DataFrame from :func:`read_maf`
+    :return: ``(chrom_pos_dict, mutation_list, mutation_dict)``. ``chrom_pos_dict`` is
+        keyed by the PhyloWGS SSM name and its ``"id"`` is the canonical mutation ID used
+        in ``mutation_list`` and the tree's ``clone_mutations``. ``mutation_dict`` maps the
+        FASTA/netMHCpan ID from :func:`makeID` to a ``chrom_pos_dict`` key, which for
+        deletions is NOT the canonical ID (it uses ``Start_Position - 1``).
+    """
     chrom_pos_dict = {}  # Just used for mapping right now
     mutation_list = []  # Used as the output for mutations
     mutation_dict = (
         {}
     )  # Used for matching mutation without the subsititution information from netMHCpan to phyloWGS output
-    gene_dict = {}
-
-    mafdf = read_maf(args.maf_file)
 
     for index, row in mafdf.iterrows():
         if (
@@ -429,6 +426,37 @@ def main(args):
                     + "_"
                     + row["Tumor_Seq_Allele2"]
                 )
+
+    return chrom_pos_dict, mutation_list, mutation_dict
+
+
+def neoantigen_mutation_id(mut_key, mutation_dict, chrom_pos_dict):
+    """Return the mutation ID a neoantigen should carry.
+
+    It must match ``mutation_list`` and ``clone_mutations``, because compute_fitness
+    attaches neoantigens to clones by this ID.
+
+    :param mut_key: FASTA/netMHCpan mutation ID (from :func:`makeID`)
+    :param mutation_dict: from :func:`parse_maf_mutations`
+    :param chrom_pos_dict: from :func:`parse_maf_mutations`
+    """
+    return chrom_pos_dict[mutation_dict[mut_key]]["id"]
+
+
+def main(args):
+
+    with open(args.summary_file, "r") as f:
+        # Load the JSON data into a dictionary
+        summ_data = json.load(f)
+
+    with open(args.mutation_file, "r") as f:
+        # Load the JSON data into a dictionary
+        mut_data = json.load(f)
+
+    gene_dict = {}
+
+    mafdf = read_maf(args.maf_file)
+    chrom_pos_dict, mutation_list, mutation_dict = parse_maf_mutations(mafdf)
 
     outer_dict = {"id": args.id, "sample_trees": []}
 
@@ -796,7 +824,9 @@ def main(args):
                         + str(row_mut["pos"])
                         + "_"
                         + row_mut["MHC"].split("-")[1].replace(":", "").replace("*", ""),
-                        "mutation_id": mutation_dict[row_MUT_identity],
+                        "mutation_id": neoantigen_mutation_id(
+                            row_MUT_identity, mutation_dict, chrom_pos_dict
+                        ),
                         "Gene": chrom_pos_dict[mutation_dict[row_MUT_identity]]["gene"],
                         "HLA_gene_id": row_mut["MHC"],
                         "sequence": row_mut["peptide"],
