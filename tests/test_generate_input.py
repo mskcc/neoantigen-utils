@@ -497,3 +497,85 @@ class TestNeoantigenMutationId:
         # determine_NMD reads chrom/pos from the mutation_dict value; keep it.
         row = self.maf.iloc[1]
         assert self.mutation_dict[makeID(row)] == "2_1999_AG_D"
+
+
+class TestMainNeoantigenMutationId:
+    """Run ``main()`` end to end so the call site that fills ``mutation_id`` is
+    covered, not only the helper. An in-frame deletion avoids the NMD path."""
+
+    MAF_ROWS = [
+        # Hugo_Symbol, Chromosome, Start_Position, Ref, Alt, Variant_Type, Classification
+        ("GENE1", "1", 1000, "C", "T", "SNP", "Missense_Mutation"),
+        ("GENE5", "5", 5000, "CAG", "-", "DEL", "In_Frame_Del"),
+    ]
+
+    def _write_inputs(self, tmp_path):
+        import argparse
+        import json
+
+        cols = ["Hugo_Symbol", "Chromosome", "Start_Position", "Reference_Allele",
+                "Tumor_Seq_Allele2", "Variant_Type", "Variant_Classification", "Feature"]
+        maf = pd.DataFrame([r + ("ENST0",) for r in self.MAF_ROWS], columns=cols)
+        maf.to_csv(tmp_path / "in.maf", sep="\t", index=False)
+
+        # PhyloWGS names deletions at Start_Position - 1 (chrom_pos_dict keys).
+        chrom_pos_dict, _, _ = parse_maf_mutations(maf)
+        names = list(chrom_pos_dict)
+        ssms = {f"s{i}": {"name": n} for i, n in enumerate(names)}
+        (tmp_path / "muts.json").write_text(json.dumps({"ssms": ssms}))
+        (tmp_path / "summ.json").write_text(json.dumps({"trees": {"0": {
+            "llh": -1.0,
+            "structure": {"0": [1]},
+            "populations": {"0": {"cellular_prevalence": [1.0]},
+                            "1": {"cellular_prevalence": [0.6]}},
+        }}}))
+        (tmp_path / "trees").mkdir()
+        (tmp_path / "trees" / "0.json").write_text(json.dumps({"mut_assignments": {
+            "0": {"ssms": []}, "1": {"ssms": list(ssms)}}}))
+        (tmp_path / "hla.txt").write_text("x\thla_a_02_01_01\thla_a_02_01_01\n")
+
+        mut_rows, wt_rows = [], []
+        for _, row in maf.iterrows():
+            base = makeID(row)[:-2]
+            mut_rows.append({"Identity": base + "_M", "peptide": "SIINFEKLL",
+                             "MHC": "HLA-A*02:01", "pos": 0, "affinity": 50.0})
+            wt_rows.append({"Identity": base + "_W", "peptide": "SIINFEKLA",
+                            "MHC": "HLA-A*02:01", "pos": 0, "affinity": 900.0})
+        pd.DataFrame(mut_rows).to_csv(tmp_path / "mut.tsv", sep="\t", index=False)
+        pd.DataFrame(wt_rows).to_csv(tmp_path / "wt.tsv", sep="\t", index=False)
+
+        return argparse.Namespace(
+            maf_file=str(tmp_path / "in.maf"), bedpe_file=None,
+            summary_file=str(tmp_path / "summ.json"),
+            mutation_file=str(tmp_path / "muts.json"), tree_directory="trees",
+            release="75", gtf_file=None, cdna_file=None, id="t", patient_id="p",
+            cohort="c", HLA_genes=str(tmp_path / "hla.txt"),
+            netMHCpan_MUT_input=str(tmp_path / "mut.tsv"),
+            netMHCpan_WT_input=str(tmp_path / "wt.tsv"),
+            patient_data_file=None, kD_cutoff=500, top_n_trees=1,
+        )
+
+    def test_main_deletion_neoantigen_joins_mutations_and_clone(self, tmp_path, monkeypatch):
+        import json
+
+        import neoantigen_utils.generate_input as gi
+
+        args = self._write_inputs(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(gi, "ensembl_load", lambda *a, **k: None)
+        gi.main(args)
+
+        out = json.loads((tmp_path / "p_t_input.json").read_text())
+        neo_ids = {n["mutation_id"] for n in out["neoantigens"]}
+        listed = {m["id"] for m in out["mutations"]}
+        clone_ids = set()
+        for tree in out["sample_trees"]:
+            stack = [tree["topology"]]
+            while stack:
+                node = stack.pop()
+                clone_ids.update(node.get("clone_mutations", []))
+                stack.extend(node.get("children", []))
+
+        assert "5_5000_CAG_D" in neo_ids, f"deletion neoantigen missing: {neo_ids}"
+        assert neo_ids <= listed, f"orphan mutation_id(s): {neo_ids - listed}"
+        assert neo_ids <= clone_ids, f"in no clone: {neo_ids - clone_ids}"
