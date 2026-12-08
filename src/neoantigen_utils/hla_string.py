@@ -20,7 +20,11 @@ import argparse
 import re
 import sys
 
-VERSION = "1.6.2"
+# Tool version for generateHLAString.sh -v, independent of the package version.
+# 1.0.0 was the bash script; 1.1.0 is this port (full-length second field,
+# HLA-HD input, non-zero exit on unreadable or empty input). Bump only when
+# this tool's behaviour changes.
+VERSION = "1.1.0"
 
 _HLAHD_ALLELE_RE = re.compile(r"^HLA-([A-Za-z0-9]+)\*([0-9]+):([0-9]+)")
 _HLAHD_CLASS_I_LOCI = {"A", "B", "C"}

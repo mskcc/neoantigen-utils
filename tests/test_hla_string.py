@@ -175,3 +175,15 @@ def test_console_prints_version_and_exits_zero(monkeypatch, capsys):
         hla_string.console()
     assert exc.value.code == 0
     assert capsys.readouterr().out.strip() == hla_string.VERSION
+
+
+def test_tool_version_is_pinned_and_independent_of_package(monkeypatch, capsys):
+    # The pipeline records this in versions.yml; it must not follow the package
+    # version. Bump it deliberately when the tool's behaviour changes.
+    from importlib.metadata import version
+
+    monkeypatch.setattr(sys, "argv", ["generateHLAString.sh", "-v"])
+    with pytest.raises(SystemExit):
+        hla_string.console()
+    assert capsys.readouterr().out.strip() == "1.1.0"
+    assert hla_string.VERSION != version("neoantigen-utils")
