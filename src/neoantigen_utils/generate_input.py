@@ -342,7 +342,7 @@ def parse_maf_mutations(mafdf):
                     + row["Tumor_Seq_Allele2"],
                     "gene": row["Hugo_Symbol"],
                     "missense": missense,
-                    "transcript": row["Feature"]
+                    "transcript": row["Transcript_ID"]
                 }
 
                 mutation_list.append(
@@ -388,7 +388,7 @@ def parse_maf_mutations(mafdf):
                     + "D",
                     "gene": row["Hugo_Symbol"],
                     "missense": missense,
-                    "transcript": row["Feature"]
+                    "transcript": row["Transcript_ID"]
                 }
 
                 mutation_list.append(
@@ -442,7 +442,7 @@ def parse_maf_mutations(mafdf):
                     + row["Tumor_Seq_Allele2"],
                     "gene": row["Hugo_Symbol"],
                     "missense": missense,
-                    "transcript": row["Feature"]
+                    "transcript": row["Transcript_ID"]
                 }
 
                 mutation_list.append(

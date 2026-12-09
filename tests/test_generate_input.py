@@ -443,14 +443,17 @@ from neoantigen_utils.generate_input import (
 
 
 def make_maf():
+    # Feature (VEP's pick) deliberately differs from Transcript_ID (the isoform
+    # the peptides are built on), as it does after a Genome Nexus isoform override.
     cols = ["Hugo_Symbol", "Chromosome", "Start_Position", "Reference_Allele",
-            "Tumor_Seq_Allele2", "Variant_Type", "Variant_Classification", "Feature"]
+            "Tumor_Seq_Allele2", "Variant_Type", "Variant_Classification", "Feature",
+            "Transcript_ID"]
     rows = [
-        ["GENE1", "1", 1000, "C", "T", "SNP", "Missense_Mutation", "ENST01"],
-        ["GENE2", "2", 2000, "AG", "-", "DEL", "Frame_Shift_Del", "ENST02"],
-        ["GENE3", "3", 3000, "A", "-", "DEL", "Frame_Shift_Del", "ENST03"],
-        ["GENE4", "4", 4000, "-", "T", "INS", "Frame_Shift_Ins", "ENST04"],
-        ["GENE5", "5", 5000, "CAG", "-", "DEL", "In_Frame_Del", "ENST05"],
+        ["GENE1", "1", 1000, "C", "T", "SNP", "Missense_Mutation", "ENST01", "ENST91"],
+        ["GENE2", "2", 2000, "AG", "-", "DEL", "Frame_Shift_Del", "ENST02", "ENST92"],
+        ["GENE3", "3", 3000, "A", "-", "DEL", "Frame_Shift_Del", "ENST03", "ENST93"],
+        ["GENE4", "4", 4000, "-", "T", "INS", "Frame_Shift_Ins", "ENST04", "ENST94"],
+        ["GENE5", "5", 5000, "CAG", "-", "DEL", "In_Frame_Del", "ENST05", "ENST95"],
     ]
     return pd.DataFrame(rows, columns=cols)
 
@@ -493,6 +496,13 @@ class TestNeoantigenMutationId:
         mid = neoantigen_mutation_id(makeID(row), self.mutation_dict, self.chrom_pos_dict)
         assert mid == "2_2000_AG_D"
 
+    def test_nmd_transcript_is_the_peptide_transcript(self):
+        # NMD must describe the transcript generate_mut_fasta builds the
+        # peptides on (Transcript_ID), not VEP's Feature.
+        for _, row in self.maf.iterrows():
+            key = self.mutation_dict[makeID(row)]
+            assert self.chrom_pos_dict[key]["transcript"] == row["Transcript_ID"]
+
     def test_nmd_lookup_key_is_unchanged(self):
         # determine_NMD reads chrom/pos from the mutation_dict value; keep it.
         row = self.maf.iloc[1]
@@ -514,8 +524,9 @@ class TestMainNeoantigenMutationId:
         import json
 
         cols = ["Hugo_Symbol", "Chromosome", "Start_Position", "Reference_Allele",
-                "Tumor_Seq_Allele2", "Variant_Type", "Variant_Classification", "Feature"]
-        maf = pd.DataFrame([r + ("ENST0",) for r in self.MAF_ROWS], columns=cols)
+                "Tumor_Seq_Allele2", "Variant_Type", "Variant_Classification", "Feature",
+                "Transcript_ID"]
+        maf = pd.DataFrame([r + ("ENST0", "ENST0") for r in self.MAF_ROWS], columns=cols)
         maf.to_csv(tmp_path / "in.maf", sep="\t", index=False)
 
         # PhyloWGS names deletions at Start_Position - 1 (chrom_pos_dict keys).
