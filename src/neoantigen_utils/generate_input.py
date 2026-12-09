@@ -775,7 +775,6 @@ def main(args):
 
                 if frameshift:
                     mut_pos = "Frameshifted peptide"
-                    num_windows = len(list(WTdict[no_positon_ID]["peptides"].keys()))
                     num_windows_li = len(list(WTdict[no_positon_ID]["peptides"].values()))
 
                     print("FRAMESHIFT")
@@ -785,14 +784,13 @@ def main(args):
                         pass
                     else:
                         split_mutation_dict_ID = mutation_dict[row_MUT_identity].split("_")
+                        inserted = deleted = ""
                         if split_mutation_dict_ID[2] == "I":
-                            len_indel = len(split_mutation_dict_ID[3])
+                            inserted = split_mutation_dict_ID[3]
                         elif split_mutation_dict_ID[3] == "D":
-                            len_indel = 0 - len(split_mutation_dict_ID[2])
-                        else:
-                            len_indel = 0
+                            deleted = split_mutation_dict_ID[2]
                         transcriptID = chrom_pos_dict[mutation_dict[row_MUT_identity]]["transcript"]
-                        NMD_dict[no_positon_ID] = determine_NMD(chrom, pos,num_windows,len_indel,ensembl,transcriptID)
+                        NMD_dict[no_positon_ID] = determine_NMD(chrom, pos, inserted, deleted, ensembl, transcriptID)
 
                 else:
                     NMD_dict[no_positon_ID] = "False"
@@ -1254,32 +1252,18 @@ def _locate_exon(exons, spliced_offset):
     return len(exons) - 1, cum - last_len
 
 
-def extract_nmd_features(exons, strand, mut_genomic_pos, mut_to_stop_dist,
-                         start_codon_offset=0):
+def nmd_features_at_ptc(exons, ptc_offset, start_codon_offset):
     """Feature extraction for the NMDetective-B decision tree, in spliced
-    coordinates with full strand handling. Pure function of its inputs so it
-    can be unit-tested without pyensembl.
+    coordinates. Pure function of its inputs so it can be unit-tested without
+    pyensembl.
 
     :param exons: list of (start, end) genomic ranges ordered 5'->3'
-    :param strand: '+' or '-'
-    :param mut_genomic_pos: genomic position of the causal mutation
-    :param mut_to_stop_dist: nt downstream (spliced/CDS space) of the mutation
-                             at which the premature stop (PTC) sits
-    :param start_codon_offset: spliced offset (from transcript 5' end) of the
-                               start codon; used to measure distance of the PTC
-                               from the start codon along the spliced CDS
-    :return: dict of the four classifier features, or None if the mutation
-             cannot be localized to an exon (unlocalizable PTC)
+    :param ptc_offset: spliced offset (from the transcript 5' end, WT
+                       coordinates) of the first base of the PTC
+    :param start_codon_offset: spliced offset of the start codon; used to
+                               measure distance of the PTC from the start codon
+    :return: dict of the four classifier features
     """
-    mut_offset = _spliced_offset(exons, strand, int(mut_genomic_pos))
-    if mut_offset is None:
-        # Mutation is not inside any exon -> we cannot place the PTC.
-        return None
-
-    # The PTC sits mut_to_stop_dist nt downstream of the mutation in spliced
-    # (CDS-colinear) space.
-    ptc_offset = mut_offset + mut_to_stop_dist
-
     ptc_idx, ptc_exon_start_offset = _locate_exon(exons, ptc_offset)
     last_idx = len(exons) - 1
 
@@ -1307,6 +1291,88 @@ def extract_nmd_features(exons, strand, mut_genomic_pos, mut_to_stop_dist,
     }
 
 
+class NMDUnresolvable(ValueError):
+    """The variant cannot be placed on the transcript, so no PTC can be found."""
+
+
+_STOP_CODONS = {"TAA", "TAG", "TGA"}
+_COMPLEMENT = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+
+
+def _revcomp(seq):
+    return seq.translate(_COMPLEMENT)[::-1]
+
+
+def _apply_indel(cdna, exons, strand, pos, inserted, deleted):
+    """Apply an indel to a spliced cDNA.
+
+    ``pos`` is the genomic (+ strand) position of the last unchanged base 5' of
+    the event on the + strand: MAF ``Start_Position`` for an insertion and
+    ``Start_Position - 1`` for a deletion. ``inserted``/``deleted`` are + strand
+    sequences; exactly one is non-empty.
+
+    :return: (mutant cDNA, spliced offset of the event in WT coordinates)
+    :raises NMDUnresolvable: if the event is not wholly exonic and contiguous in
+        the spliced transcript, or the deleted bases do not match the cDNA
+    """
+    pos = int(pos)
+    if bool(inserted) == bool(deleted):
+        raise NMDUnresolvable("need exactly one of inserted/deleted")
+    if deleted:
+        n = len(deleted)
+        lo = _spliced_offset(exons, strand, pos + 1)
+        hi = _spliced_offset(exons, strand, pos + n)
+        if lo is None or hi is None:
+            raise NMDUnresolvable("deletion not wholly exonic")
+        start = min(lo, hi)
+        if abs(hi - lo) != n - 1:
+            raise NMDUnresolvable("deletion spans a splice junction")
+        expected = deleted if strand == "+" else _revcomp(deleted)
+        if cdna[start:start + n].upper() != expected.upper():
+            raise NMDUnresolvable("deleted bases do not match the transcript")
+        return cdna[:start] + cdna[start + n:], start
+    # Insertion between genomic pos and pos + 1.
+    left = _spliced_offset(exons, strand, pos)
+    right = _spliced_offset(exons, strand, pos + 1)
+    if left is None or right is None:
+        raise NMDUnresolvable("insertion not flanked by exonic bases")
+    if abs(right - left) != 1:
+        raise NMDUnresolvable("insertion at a splice junction")
+    start = max(left, right)  # first transcript offset after the insertion
+    ins = inserted if strand == "+" else _revcomp(inserted)
+    return cdna[:start] + ins + cdna[start:], start
+
+
+def frameshift_ptc_offset(cdna, exons, strand, start_codon_offset, pos,
+                          inserted, deleted):
+    """Spliced offset (WT coordinates) of the first base of the PTC caused by
+    an indel, found by translating the mutant transcript from the start codon.
+
+    :return: the PTC offset, or None if the mutant reads to the end of the
+             transcript without meeting a stop codon
+    :raises NMDUnresolvable: if the variant cannot be placed (see
+        :func:`_apply_indel`) or sits downstream of the WT stop
+    """
+    mutant, event = _apply_indel(cdna, exons, strand, pos, inserted, deleted)
+    len_indel = len(inserted) - len(deleted)
+    ptc_mut = None
+    for i in range(start_codon_offset, len(mutant) - 2, 3):
+        if mutant[i:i + 3].upper() in _STOP_CODONS:
+            ptc_mut = i
+            break
+    if ptc_mut is None:
+        return None
+    if ptc_mut + 3 <= event:
+        # The reading frame stops before reaching the variant (e.g. a 3' UTR
+        # indel): the variant causes no PTC.
+        raise NMDUnresolvable("variant is downstream of the WT stop codon")
+    if ptc_mut < event:
+        return ptc_mut  # stop codon straddles the event
+    if len_indel > 0 and ptc_mut < event + len_indel:
+        return event  # stop codon starts inside the inserted bases
+    return ptc_mut - len_indel
+
+
 def classify_nmd(is_last_exon, dist_from_start_nt, ptc_exon_len_nt,
                  within_50nt_of_last_junction):
     """Pure NMDetective-B decision tree (Lindeboom et al. 2019).
@@ -1329,68 +1395,58 @@ def classify_nmd(is_last_exon, dist_from_start_nt, ptc_exon_len_nt,
     return "Trigger NMD"
 
 
-def _get_transcript_model(chrom, pos, ensembl, transcriptID):
-    """Resolve exons (5'->3'), strand and start-codon spliced offset for the
-    relevant transcript. Prefers the annotated transcriptID; otherwise falls
-    back to the longest complete transcript at the locus. Returns
-    (exons, strand, start_codon_offset) or (None, None, None) if no transcript
-    can be resolved."""
+def _resolve_transcript(chrom, pos, ensembl, transcriptID):
+    """The annotated transcript, or the longest complete transcript at the
+    locus when none is annotated. None if neither resolves."""
     if transcriptID is None:
-        transcript = get_transcript(chrom, pos, ensembl)
-    else:
-        transcript = ensembl.transcript_by_id(
-            _strip_transcript_version(transcriptID)
-        )
-    if transcript is None:
-        return None, None, None
-
-    exons = [(exon.start, exon.end) for exon in transcript.exons]
-    strand = transcript.strand
-    try:
-        start_codon_offset = min(transcript.start_codon_spliced_offsets)
-    except Exception:
-        # Non-coding / incomplete transcript: fall back to transcript 5' end.
-        start_codon_offset = 0
-    return exons, strand, start_codon_offset
+        return get_transcript(chrom, pos, ensembl)
+    return ensembl.transcript_by_id(_strip_transcript_version(transcriptID))
 
 
-def determine_NMD(chrom, pos, num_windows, len_indel, ensembl, transcriptID=None):
+def determine_NMD(chrom, pos, inserted, deleted, ensembl, transcriptID=None):
     """
     :param chrom: chromosome where alteration takes place
-    :param pos: position where alteration takes place
+    :param pos: genomic position of the last unchanged base before the indel
+                (MAF ``Start_Position`` for INS, ``Start_Position - 1`` for DEL)
+    :param inserted: inserted + strand bases ("" for a deletion)
+    :param deleted: deleted + strand bases ("" for an insertion)
+    :param ensembl: Genome/EnsemblRelease instance in pyensembl
     :param transcriptID: transcriptID from the MAF. If it isn't annotated, use
                          the longest complete transcript at the locus.
-    :param num_windows: number of windows created by the peptide
-    :param len_indel: length of the indel. Negative if del, positive if ins
-    :param ensembl: Genome/EnsemblRelease instance in pyensembl
-    :return: NMDetective-B classification string, or "False" if the PTC cannot
-             be localized.
+    :return: NMDetective-B classification string; "No PTC" if the mutant
+             transcript has no stop codon before its 3' end; "False" if the
+             PTC cannot be localized.
 
-    The premature stop codon (PTC) sits ``num_windows*3 + len_indel + 1`` nt
-    downstream (in spliced/CDS space) of the mutation. This meaning is
-    preserved from the original implementation.
+    The PTC is found by applying the indel to the transcript's spliced cDNA and
+    translating from the start codon to the first stop.
     """
-    mut_to_stop_dist = (num_windows * 3) + len_indel + 1
-
     try:
-        exons, strand, start_codon_offset = _get_transcript_model(
-            chrom, pos, ensembl, transcriptID
+        transcript = _resolve_transcript(chrom, pos, ensembl, transcriptID)
+        if transcript is None:
+            raise NMDUnresolvable("no transcript")
+        exons = [(exon.start, exon.end) for exon in transcript.exons]
+        cdna = transcript.sequence
+        if not exons or not cdna:
+            raise NMDUnresolvable("transcript has no exons or no sequence")
+        if len(cdna) != sum(_exon_len(e) for e in exons):
+            raise NMDUnresolvable("cDNA length does not match the exons")
+        start_offsets = list(transcript.start_codon_spliced_offsets)
+        if not start_offsets:
+            raise NMDUnresolvable("transcript has no start codon")
+        start_codon_offset = min(start_offsets)
+        ptc_offset = frameshift_ptc_offset(
+            cdna, exons, transcript.strand, start_codon_offset, pos,
+            inserted, deleted,
         )
-    except Exception:
+    except Exception as exc:
+        print(f"NMD unresolved for {chrom}:{pos} ({transcriptID}): {exc}")
         return "False"
 
-    if not exons:
-        return "False"
-
-    features = extract_nmd_features(
-        exons, strand, pos, mut_to_stop_dist, start_codon_offset
+    if ptc_offset is None:
+        return "No PTC"
+    return classify_nmd(
+        **nmd_features_at_ptc(exons, ptc_offset, start_codon_offset)
     )
-    if features is None:
-        # PTC could not be localized to an exon.
-        return "False"
-
-    return classify_nmd(**features)
-
 
 
 def _non_negative_int(value):
