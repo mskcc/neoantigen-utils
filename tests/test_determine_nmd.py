@@ -459,3 +459,63 @@ def test_optional_pyensembl_integration():
         checked += 1
     if checked == 0:
         pytest.skip("no fixture transcripts resolvable in this cache")
+
+
+# --------------------------------------------------------------------------- #
+# 5. Indels at or upstream of the start codon, and the unresolved tally.
+# --------------------------------------------------------------------------- #
+# 30-nt 5' UTR of GCC filler, then the CDS of CDNA_FS1 (start codon at 30).
+CDNA_UTR5 = FILLER * 10 + CDNA_FS1[:1170]
+
+
+@pytest.mark.parametrize(
+    "pos, deleted, where",
+    [
+        (1009, "C", "5' UTR"),       # cDNA offset 10
+        (1029, "A", "the ATG itself"),  # cDNA offset 30
+    ],
+)
+def test_indel_at_or_upstream_of_start_codon_is_unresolvable(pos, deleted, where):
+    # The mutant ATG moves, so scanning from the WT start offset would read the
+    # wrong frame and find a plausible-looking stop.
+    assert CDNA_UTR5[pos - 1000 + 1] == deleted
+    with pytest.raises(gi.NMDUnresolvable):
+        gi.frameshift_ptc_offset(
+            CDNA_UTR5, EXONS_PLUS, "+", 30, pos=pos, inserted="", deleted=deleted
+        )
+    ens = _stub_ensembl(EXONS_PLUS, "+", CDNA_UTR5, start_offset=30)
+    assert gi.determine_NMD("1", pos, "", deleted, ens, "ENST1") == "False", where
+
+
+def test_deletion_just_after_start_codon_is_still_placed():
+    # Delete the first base after the ATG (offset 33): the start codon is
+    # intact, the mutant reads frame +1 and meets the motif's TAA, which sits
+    # 30 nt later than in CDNA_FS1 (211 + 30).
+    assert CDNA_UTR5[33] == "G"
+    ptc = gi.frameshift_ptc_offset(
+        CDNA_UTR5, EXONS_PLUS, "+", 30, pos=1032, inserted="", deleted="G"
+    )
+    assert ptc == 241
+
+
+def test_unresolved_nmd_is_counted_by_reason(capsys):
+    gi.NMD_UNRESOLVED.clear()
+    ens = _stub_ensembl(EXONS_PLUS, "+", CDNA_FS1)
+    gi.determine_NMD("1", 1149, "", "A", ens, "ENST1")  # reference mismatch
+    gi.determine_NMD("1", 1149, "", "A", ens, "ENST1")
+
+    class _Broken:
+        def transcript_by_id(self, tid):
+            raise TypeError("api changed")
+
+    gi.determine_NMD("1", 1149, "", "G", _Broken(), "ENST1")
+    assert gi.NMD_UNRESOLVED == {
+        "deleted bases do not match the transcript": 2,
+        "unexpected TypeError": 1,
+    }
+    capsys.readouterr()
+    gi.report_nmd_unresolved()
+    out = capsys.readouterr().out
+    assert "NMD unresolved: 3" in out
+    assert "unexpected TypeError: 1" in out
+    gi.NMD_UNRESOLVED.clear()

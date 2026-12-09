@@ -566,6 +566,16 @@ class TestMainNeoantigenMutationId:
             patient_data_file=None, kD_cutoff=500, top_n_trees=1,
         )
 
+    def test_main_reports_unresolved_nmd_total(self, tmp_path, monkeypatch, capsys):
+        import neoantigen_utils.generate_input as gi
+
+        args = self._write_inputs(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(gi, "ensembl_load", lambda *a, **k: None)
+        gi.NMD_UNRESOLVED.clear()
+        gi.main(args)
+        assert "NMD unresolved: 0" in capsys.readouterr().out
+
     def test_main_deletion_neoantigen_joins_mutations_and_clone(self, tmp_path, monkeypatch):
         import json
 

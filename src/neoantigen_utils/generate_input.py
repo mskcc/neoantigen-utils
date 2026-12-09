@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import collections
 import json
 import pandas as pd
 import argparse
@@ -844,6 +845,8 @@ def main(args):
     with open(outjson, "w") as tstout:
         json.dump(outer_dict, tstout, indent=1)
 
+    report_nmd_unresolved()
+
 # Sometimes the id is set as .*_M_1 and we want to make sure its _M, otherwise it will not match
 def trim_id(id_string):
     if "_M_" in id_string:
@@ -1354,6 +1357,10 @@ def frameshift_ptc_offset(cdna, exons, strand, start_codon_offset, pos,
         :func:`_apply_indel`) or sits downstream of the WT stop
     """
     mutant, event = _apply_indel(cdna, exons, strand, pos, inserted, deleted)
+    if event < start_codon_offset + 3:
+        # The mutant start codon moves or breaks, so the WT start offset no
+        # longer marks the reading frame.
+        raise NMDUnresolvable("variant at or upstream of the start codon")
     len_indel = len(inserted) - len(deleted)
     ptc_mut = None
     for i in range(start_codon_offset, len(mutant) - 2, 3):
@@ -1393,6 +1400,20 @@ def classify_nmd(is_last_exon, dist_from_start_nt, ptc_exon_len_nt,
     if within_50nt_of_last_junction:
         return "50nt Rule"
     return "Trigger NMD"
+
+
+# Per-run tally of frameshifts whose NMD came out "False", keyed by reason.
+# Exceptions other than NMDUnresolvable are keyed "unexpected <type>", so an
+# API change that breaks every lookup shows up as one large count.
+NMD_UNRESOLVED = collections.Counter()
+
+
+def report_nmd_unresolved():
+    """Print the total and per-reason count of unresolved NMD calls."""
+    total = sum(NMD_UNRESOLVED.values())
+    print(f"NMD unresolved: {total}")
+    for reason, n in NMD_UNRESOLVED.most_common():
+        print(f"  {reason}: {n}")
 
 
 def _resolve_transcript(chrom, pos, ensembl, transcriptID):
@@ -1439,6 +1460,10 @@ def determine_NMD(chrom, pos, inserted, deleted, ensembl, transcriptID=None):
             inserted, deleted,
         )
     except Exception as exc:
+        if isinstance(exc, NMDUnresolvable):
+            NMD_UNRESOLVED[str(exc)] += 1
+        else:
+            NMD_UNRESOLVED[f"unexpected {type(exc).__name__}"] += 1
         print(f"NMD unresolved for {chrom}:{pos} ({transcriptID}): {exc}")
         return "False"
 
