@@ -27,7 +27,7 @@ except ImportError:  # pragma: no cover - exercised only where pyensembl is abse
 from neoantigen_utils.generate_mut_fasta import skip_lines_start_with
 from neoantigen_utils.hla_string import parse_polysolver_allele
 
-VERSION = "1.10"
+VERSION = "1.11"
 
 
 def compute_purity(tree_data):
