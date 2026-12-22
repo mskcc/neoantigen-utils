@@ -16,7 +16,7 @@ try:
 except ImportError:  # pragma: no cover - exercised only where mutalyzer is absent
     normalize = None
 
-VERSION = 1.3
+VERSION = 1.4
 
 # Effect terms that can yield a neoantigen, matched case-insensitively as
 # substrings of the effect field. Genome Nexus' ``Additional_Transcripts``
@@ -85,7 +85,9 @@ def main():
     optional_arguments.add_argument(
         "--peptide_lengths",
         required=False,
-        help="comma-separated numbers indicating the lengths of peptides to generate. Default: 9,10",
+        default="9,10,11",
+        help="comma-separated numbers indicating the lengths of peptides to generate. "
+        "Default: 9,10,11",
     )
     optional_arguments.add_argument(
         "--multi_transcript",
@@ -104,7 +106,11 @@ def main():
     output_dir = str(args.output_dir)
     sample_id = str(args.sample_id)
     multi_transcript = bool(args.multi_transcript)
-    peptide_lengths = [9, 10, 11]
+    peptide_lengths = [
+        int(x) for x in str(args.peptide_lengths).split(",") if x.strip()
+    ]
+    if not peptide_lengths:
+        parser.error("--peptide_lengths must contain at least one integer")
     sample_path_pfx = output_dir + "/" + sample_id
     mutated_sequences_fa = sample_path_pfx + ".MUT.sequences.fa"
     WT_sequences_fa = sample_path_pfx + ".WT.sequences.fa"
@@ -717,7 +723,7 @@ class mutation(object):
         )
 
     # function that parses the HGVSc and constructs the WT and mutated coding sequences for the given mutation.
-    def generate_translated_sequences(self, pad_len=10):
+    def generate_translated_sequences(self, pad_len):
         if not self.is_non_syn():
             return None
 
